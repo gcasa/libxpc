@@ -27,4 +27,4 @@
 include_directories(../..)
 link_directories(/usr/local/lib ../..)
 add_executable(xpc-credentials-server xpc-credentials-server.c)
-target_link_libraries(xpc-credentials-server BlocksRuntime dispatch sbuf xpc)
+target_link_libraries(xpc-credentials-server BlocksRuntime dispatch xpc)

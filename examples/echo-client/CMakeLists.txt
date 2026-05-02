@@ -27,4 +27,4 @@
 include_directories(../..)
 link_directories(/usr/local/lib ../..)
 add_executable(xpc-echo-client xpc-echo-client.c)
-target_link_libraries(xpc-echo-client BlocksRuntime dispatch sbuf xpc)
+target_link_libraries(xpc-echo-client BlocksRuntime dispatch xpc)

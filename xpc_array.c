@@ -36,6 +36,8 @@ xpc_array_create(const xpc_object_t *objects, size_t count)
 	size_t i;
 	xpc_u val;
 
+	memset(&val, 0, sizeof(val));
+
 	xo = _xpc_prim_create(_XPC_TYPE_ARRAY, val, 0);
 	
 	for (i = 0; i < count; i++)
@@ -204,9 +206,12 @@ void
 xpc_array_set_fd(xpc_object_t xarray, size_t index, int value)
 {
 	struct xpc_object *xo, *xotmp;
+	xpc_u val;
 
 	xo = xarray;
-	//xotmp = xpc_fd_create(value);
+	(void)xo;
+	val.fd = value;
+	xotmp = _xpc_prim_create(_XPC_TYPE_FD, val, 1);
 	return (xpc_array_set_value(xarray, index, xotmp));
 }
 

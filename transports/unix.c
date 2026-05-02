@@ -34,6 +34,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <pthread.h>
 #include <dispatch/dispatch.h>
@@ -59,25 +61,38 @@ static int unix_recv(xpc_port_t local, xpc_port_t *remote, void *buf,
     struct xpc_credentials *creds);
 
 static int
-unix_lookup(const char *name, xpc_port_t *port, xpc_port_t *unused __unused)
+unix_lookup(const char *name, xpc_port_t *port, xpc_port_t *unused)
 {
 	struct sockaddr_un addr;
 	int ret;
 	char *path;
+	socklen_t addr_len;
+	int one = 1;
+
+	(void)unused;
 
 	asprintf(&path, "%s/%s", SOCKET_DIR, name);
 
 	ret = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	if (ret == -1)
+		return (-1);
+	setsockopt(ret, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one));
+	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	addr.sun_len = sizeof(struct sockaddr_un);
 	strncpy(addr.sun_path, path, sizeof(addr.sun_path));
+	addr.sun_path[sizeof(addr.sun_path) - 1] = '\0';
+	addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+	    strlen(addr.sun_path) + 1);
 
 	if (connect(ret, (struct sockaddr *)&addr,
-	    addr.sun_len) != 0) {
+	    addr_len) != 0) {
 		debugf("connect failed: %s", strerror(errno));
+		free(path);
+		close(ret);
 		return (-1);
 	}
 
+	free(path);
 	*port = (xpc_port_t)(long)ret;
 	return (0);
 }
@@ -88,28 +103,39 @@ unix_listen(const char *name, xpc_port_t *port)
 	struct sockaddr_un addr;
 	char *path;
 	int ret;
+	socklen_t addr_len;
+	int one = 1;
 
 	asprintf(&path, "%s/%s", SOCKET_DIR, name);
 	unlink(path);
 
+	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	addr.sun_len = sizeof(struct sockaddr_un);
 	strncpy(addr.sun_path, path, sizeof(addr.sun_path));
+	addr.sun_path[sizeof(addr.sun_path) - 1] = '\0';
+	addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+	    strlen(addr.sun_path) + 1);
 
 	ret = socket(AF_UNIX, SOCK_SEQPACKET, 0);
 	if (ret == -1)
 		return (-1);
+	setsockopt(ret, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one));
 
-	if (bind(ret, (struct sockaddr *)&addr, sizeof(struct sockaddr_un)) != 0) {
+	if (bind(ret, (struct sockaddr *)&addr, addr_len) != 0) {
 		debugf("bind failed: %s", strerror(errno));
+		free(path);
+		close(ret);
 		return (-1);
 	}
 
 	if (listen(ret, 5) != 0) {
 		debugf("listen failed: %s", strerror(errno));
+		free(path);
+		close(ret);
 		return (-1);
 	}
 
+	free(path);
 	*port = (xpc_port_t)(long)ret;
 	return (0);
 }
@@ -117,7 +143,7 @@ unix_listen(const char *name, xpc_port_t *port)
 static int
 unix_release(xpc_port_t port)
 {
-	int fd = (int)port;
+	int fd = (int)(intptr_t)port;
 
 	if (fd != -1)
 		close(fd);
@@ -128,7 +154,7 @@ unix_release(xpc_port_t port)
 static char *
 unix_port_to_string(xpc_port_t port)
 {
-	int fd = (int)port;
+	int fd = (int)(intptr_t)port;
 	char *ret;
 
 	if (fd == -1) {
@@ -144,13 +170,13 @@ unix_port_to_string(xpc_port_t port)
 static int
 unix_port_compare(xpc_port_t p1, xpc_port_t p2)
 {
-	return (int)p1 == (int)p2;
+	return (int)(intptr_t)p1 == (int)(intptr_t)p2;
 }
 
 static dispatch_source_t
 unix_create_client_source(xpc_port_t port, void *context, dispatch_queue_t tq)
 {
-	int fd = (int)port;
+	int fd = (int)(intptr_t)port;
 	dispatch_source_t ret;
 
 	ret = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
@@ -170,7 +196,7 @@ unix_create_client_source(xpc_port_t port, void *context, dispatch_queue_t tq)
 static dispatch_source_t
 unix_create_server_source(xpc_port_t port, void *context, dispatch_queue_t tq)
 {
-	int fd = (int)port;
+	int fd = (int)(intptr_t)port;
 	void *client_ctx;
 	dispatch_source_t ret;
 
@@ -180,21 +206,25 @@ unix_create_server_source(xpc_port_t port, void *context, dispatch_queue_t tq)
 	    	int sock;
 	    	xpc_port_t client_port;
 	    	dispatch_source_t client_source;
+	    	int one = 1;
 
 	    	sock = accept(fd, NULL, NULL);
+	    	if (sock < 0)
+	    		return;
+	    	setsockopt(sock, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one));
 	    	client_port = (xpc_port_t)(long)sock;
 	    	client_source = unix_create_client_source(client_port, NULL, tq);
-	    	xpc_connection_new_peer(context, client_port, -1, client_source);
+	    	xpc_connection_new_peer(context, client_port, NULL, client_source);
 	});
 
 	return (ret);
 }
 
 static int
-unix_send(xpc_port_t local, xpc_port_t remote __unused, void *buf, size_t len,
+unix_send(xpc_port_t local, xpc_port_t remote, void *buf, size_t len,
     struct xpc_resource *res, size_t nres)
 {
-	int fd = (int)local;
+	int fd = (int)(intptr_t)local;
 	struct msghdr msg;
 	struct cmsghdr *cmsg;
 	struct iovec iov = { .iov_base = buf, .iov_len = len };
@@ -207,13 +237,16 @@ unix_send(xpc_port_t local, xpc_port_t remote __unused, void *buf, size_t len,
 	memset(&msg, 0, sizeof(struct msghdr));
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	msg.msg_controllen = CMSG_SPACE(sizeof(struct cmsgcred));
+	msg.msg_controllen = CMSG_SPACE(sizeof(struct ucred));
 	msg.msg_control = malloc(msg.msg_controllen);
+	if (msg.msg_control == NULL)
+		return (-1);
 
 	cmsg = CMSG_FIRSTHDR(&msg);
-	cmsg->cmsg_type = SCM_CREDS;
+	cmsg->cmsg_type = SCM_CREDENTIALS;
 	cmsg->cmsg_level = SOL_SOCKET;
-	cmsg->cmsg_len = CMSG_LEN(sizeof(struct cmsgcred));
+	cmsg->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+	memset(CMSG_DATA(cmsg), 0, sizeof(struct ucred));
 
 	for (i = 0; i < nres; i++) {
 		if (res[i].xr_type == XPC_RESOURCE_FD)
@@ -223,13 +256,16 @@ unix_send(xpc_port_t local, xpc_port_t remote __unused, void *buf, size_t len,
 	if (nres > 0) {
 		int *fds;
 
-		msg.msg_controllen = CMSG_SPACE(sizeof(struct cmsgcred)) +
+		msg.msg_controllen = CMSG_SPACE(sizeof(struct ucred)) +
 		    CMSG_SPACE(nfds * sizeof(int));
 		msg.msg_control = realloc(msg.msg_control, msg.msg_controllen);
+		if (msg.msg_control == NULL)
+			return (-1);
+		cmsg = CMSG_FIRSTHDR(&msg);
 		cmsg = CMSG_NXTHDR(&msg, cmsg);
 		cmsg->cmsg_type = SCM_RIGHTS;
 		cmsg->cmsg_level = SOL_SOCKET;
-		cmsg->cmsg_len = CMSG_LEN(nres * sizeof(int));
+		cmsg->cmsg_len = CMSG_LEN(nfds * sizeof(int));
 		fds = (int *)CMSG_DATA(cmsg);
 
 		for (i = 0; i < nres; i++) {
@@ -241,6 +277,8 @@ unix_send(xpc_port_t local, xpc_port_t remote __unused, void *buf, size_t len,
 	if (sendmsg(fd, &msg, 0) < 0)
 		return (-1);
 
+	free(msg.msg_control);
+
 	return (0);
 }
 
@@ -248,48 +286,59 @@ static int
 unix_recv(xpc_port_t local, xpc_port_t *remote, void *buf, size_t len,
     struct xpc_resource **res, size_t *nres, struct xpc_credentials *creds)
 {
-	int fd = (int)local;
+	int fd = (int)(intptr_t)local;
 	struct msghdr msg;
 	struct cmsghdr *cmsg;
-	struct cmsgcred *recv_creds = NULL;
+	struct ucred *recv_creds = NULL;
 	struct iovec iov = { .iov_base = buf, .iov_len = len };
 	int *recv_fds = NULL;
 	size_t recv_fds_count = 0;
 	ssize_t recvd;
 
+	*nres = 0;
+	*res = NULL;
+
+	memset(&msg, 0, sizeof(msg));
 	msg.msg_name = NULL;
 	msg.msg_namelen = 0;
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
 	msg.msg_control = malloc(4096);
 	msg.msg_controllen = 4096;
-
-	recvd = recvmsg(fd, &msg, 0);
-	if (recvd < 0)
+	if (msg.msg_control == NULL)
 		return (-1);
 
-	if (recvd == 0)
+	recvd = recvmsg(fd, &msg, 0);
+	if (recvd < 0) {
+		free(msg.msg_control);
+		return (-1);
+	}
+
+	if (recvd == 0) {
+		free(msg.msg_control);
 		return (0);
+	}
 
 	for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL;
 	     cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-		if (cmsg->cmsg_type == SCM_CREDS) {
-			recv_creds = (struct cmsgcred *)CMSG_DATA(cmsg);
+		if (cmsg->cmsg_type == SCM_CREDENTIALS) {
+			recv_creds = (struct ucred *)CMSG_DATA(cmsg);
 			continue;
 		}
 
 		if (cmsg->cmsg_type == SCM_RIGHTS) {
 			recv_fds = (int *)CMSG_DATA(cmsg);
-			recv_fds_count = CMSG_SPACE(cmsg);
+			recv_fds_count = (cmsg->cmsg_len - CMSG_LEN(0)) /
+			    sizeof(int);
 		}
 	}
 
 	if (recv_creds != NULL) {
-		creds->xc_remote_pid = recv_creds->cmcred_pid;
-		creds->xc_remote_euid = recv_creds->cmcred_euid;
-		creds->xc_remote_guid = recv_creds->cmcred_gid;
-		debugf("remote pid=%d, uid=%d, gid=%d", recv_creds->cmcred_pid,
-		    recv_creds->cmcred_uid, recv_creds->cmcred_gid);
+		creds->xc_remote_pid = recv_creds->pid;
+		creds->xc_remote_euid = recv_creds->uid;
+		creds->xc_remote_guid = recv_creds->gid;
+		debugf("remote pid=%d, uid=%d, gid=%d", recv_creds->pid,
+		    recv_creds->uid, recv_creds->gid);
 
 	}
 
@@ -301,12 +350,14 @@ unix_recv(xpc_port_t local, xpc_port_t *remote, void *buf, size_t len,
 			(*res)[i].xr_type = XPC_RESOURCE_FD;
 			(*res)[i].xr_fd = recv_fds[i];
 		}
+		*nres = recv_fds_count;
 	}
 
 	*remote = NULL;
 	debugf("local=%s, remote=%s, msg=%p, len=%ld",
 	    unix_port_to_string(local), unix_port_to_string(*remote),
 	    buf, recvd);
+	free(msg.msg_control);
 
 	return (recvd);
 }

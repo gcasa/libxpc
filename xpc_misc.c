@@ -27,17 +27,17 @@
 
 #include <sys/types.h>
 #include <sys/errno.h>
-#include <sys/sbuf.h>
-#include <machine/atomic.h>
 #include <assert.h>
 #include <syslog.h>
 #include <pthread.h>
+#include <stdio.h>
+#include <uuid/uuid.h>
 #include "xpc/xpc.h"
 #include "xpc_internal.h"
 
 #define RECV_BUFFER_SIZE	65536
 
-static void xpc_copy_description_level(xpc_object_t obj, struct sbuf *sbuf,
+static void xpc_copy_description_level(xpc_object_t obj, FILE *out,
     int level);
 
 extern struct xpc_transport unix_transport __attribute__((weak));
@@ -134,7 +134,7 @@ xpc_unpack(void *buf, size_t size)
 
 	mpack_tree_init(&tree, (const char *)buf, size);
 	if (mpack_tree_error(&tree) != mpack_ok) {
-		debugf("unpack failed: %d", mpack_tree_error(&tree))
+		debugf("unpack failed: %d", mpack_tree_error(&tree));
 		return (NULL);
 	}
 
@@ -160,7 +160,7 @@ xpc_retain(xpc_object_t obj)
 	struct xpc_object *xo;
 
 	xo = obj;
-	atomic_add_int(&xo->xo_refcnt, 1);
+	__atomic_add_fetch(&xo->xo_refcnt, 1, __ATOMIC_RELAXED);
 	return (obj);
 }
 
@@ -170,7 +170,7 @@ xpc_release(xpc_object_t obj)
 	struct xpc_object *xo;
 
 	xo = obj;
-	if (atomic_fetchadd_int(&xo->xo_refcnt, -1) > 1)
+	if (__atomic_fetch_sub(&xo->xo_refcnt, 1, __ATOMIC_ACQ_REL) > 1)
 		return;
 
 	xpc_object_destroy(xo);
@@ -197,90 +197,88 @@ xpc_strerror(int error)
 char *
 xpc_copy_description(xpc_object_t obj)
 {
-	char *result;
-	struct sbuf *sbuf;
+	char *result = NULL;
+	size_t result_len = 0;
+	FILE *out = open_memstream(&result, &result_len);
 
-	sbuf = sbuf_new_auto();
-	xpc_copy_description_level(obj, sbuf, 0);
-	sbuf_finish(sbuf);
-	result = strdup(sbuf_data(sbuf));
-	sbuf_delete(sbuf);
+	if (out == NULL)
+		return (NULL);
 
+	xpc_copy_description_level(obj, out, 0);
+	fclose(out);
 	return (result);
 }
 
 static void
-xpc_copy_description_level(xpc_object_t obj, struct sbuf *sbuf, int level)
+xpc_copy_description_level(xpc_object_t obj, FILE *out, int level)
 {
 	struct xpc_object *xo = obj;
-	struct uuid *id;
-	char *uuid_str;
-	uint32_t uuid_status;
+	const uint8_t *id;
+	char uuid_str[37];
 
 	if (obj == NULL) {
-		sbuf_printf(sbuf, "<null value>\n");
+		fprintf(out, "<null value>\n");
 		return;
 	}
 
-	sbuf_printf(sbuf, "(%s) ", _xpc_get_type_name(obj));
+	fprintf(out, "(%s) ", _xpc_get_type_name(obj));
 
 	switch (xo->xo_xpc_type) {
 	case _XPC_TYPE_DICTIONARY:
-		sbuf_printf(sbuf, "\n");
+		fprintf(out, "\n");
 		xpc_dictionary_apply(xo, ^(const char *k, xpc_object_t v) {
-			sbuf_printf(sbuf, "%*s\"%s\": ", level * 4, " ", k);
-			xpc_copy_description_level(v, sbuf, level + 1);
+			fprintf(out, "%*s\"%s\": ", level * 4, " ", k);
+			xpc_copy_description_level(v, out, level + 1);
 			return ((bool)true);
 		});
 		break;
 
 	case _XPC_TYPE_ARRAY:
-		sbuf_printf(sbuf, "\n");
+		fprintf(out, "\n");
 		xpc_array_apply(xo, ^(size_t idx, xpc_object_t v) {
-			sbuf_printf(sbuf, "%*s%ld: ", level * 4, " ", idx);
-			xpc_copy_description_level(v, sbuf, level + 1);
+			fprintf(out, "%*s%ld: ", level * 4, " ", idx);
+			xpc_copy_description_level(v, out, level + 1);
 			return ((bool)true);
 		});
 		break;
 
 	case _XPC_TYPE_BOOL:
-		sbuf_printf(sbuf, "%s\n",
+		fprintf(out, "%s\n",
 		    xpc_bool_get_value(obj) ? "true" : "false");
 		break;
 
 	case _XPC_TYPE_STRING:
-		sbuf_printf(sbuf, "\"%s\"\n",
+		fprintf(out, "\"%s\"\n",
 		    xpc_string_get_string_ptr(obj));
 		break;
 
 	case _XPC_TYPE_INT64:
-		sbuf_printf(sbuf, "%ld\n",
+		fprintf(out, "%ld\n",
 		    xpc_int64_get_value(obj));
 		break;
 
 	case _XPC_TYPE_UINT64:
-		sbuf_printf(sbuf, "%lx\n",
+		fprintf(out, "%lx\n",
 		    xpc_uint64_get_value(obj));
 		break;
 
 	case _XPC_TYPE_DATE:
-		sbuf_printf(sbuf, "%lu\n",
+		fprintf(out, "%lu\n",
 		    xpc_date_get_value(obj));
 		break;	
 
 	case _XPC_TYPE_UUID:
-		id = (struct uuid *)xpc_uuid_get_bytes(obj);
-		uuid_to_string(id, &uuid_str, &uuid_status);
-		sbuf_printf(sbuf, "%s\n", uuid_str);
-		free(uuid_str);
+		id = xpc_uuid_get_bytes(obj);
+		uuid_unparse_lower((const unsigned char *)id, uuid_str);
+		fprintf(out, "%s\n", uuid_str);
 		break;
 
 	case _XPC_TYPE_ENDPOINT:
-		sbuf_printf(sbuf, "<%ld>\n", xo->xo_int);
+		fprintf(out, "<%ld>\n", xo->xo_int);
 		break;
 
 	case _XPC_TYPE_NULL:
-		sbuf_printf(sbuf, "<null>\n");
+		fprintf(out, "<null>\n");
 		break;
 	}
 }
@@ -418,7 +416,7 @@ xpc_pipe_receive(xpc_port_t local, xpc_port_t *remote, xpc_object_t *result,
 	}
 
 	if (header->version != XPC_PROTOCOL_VERSION) {
-		debugf("invalid protocol version")
+		debugf("invalid protocol version");
 		return (-1);
 	}
 

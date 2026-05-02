@@ -79,6 +79,14 @@ endif()
 
 include_directories(/usr/local/include)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fblocks -Wall -Wextra")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_GNU_SOURCE -fblocks -Wall -Wextra")
 add_library(xpc SHARED ${SOURCES})
+
+if(UNIX AND NOT APPLE)
+    find_library(UUID_LIB uuid)
+    if(UUID_LIB)
+        target_link_libraries(xpc ${UUID_LIB})
+    endif()
+endif()
+
 add_subdirectory(examples)

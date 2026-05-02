@@ -27,6 +27,7 @@
 
 #include <sys/types.h>
 #include <time.h>
+#include <stdio.h>
 #include "xpc/xpc.h"
 #include "xpc_internal.h"
 
@@ -150,6 +151,7 @@ xpc_object_t
 xpc_null_create(void)
 {
 	xpc_u val;
+	memset(&val, 0, sizeof(val));
 	return _xpc_prim_create(_XPC_TYPE_NULL, val, 0);
 }
 
@@ -338,7 +340,7 @@ xpc_string_create(const char *string)
 {
 	xpc_u val;
 
-	val.str = __DECONST(char *, string);
+	val.str = (char *)string;
 	return _xpc_prim_create(_XPC_TYPE_STRING, val, strlen(string));
 }
 

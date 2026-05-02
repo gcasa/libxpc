@@ -3,14 +3,25 @@
 #ifndef __XPC_H__
 #define __XPC_H__
 
-#ifndef __FreeBSD__
+#ifdef __APPLE__
 #include <os/object.h>
+#else
+#ifndef OS_OBJECT_USE_OBJC
+#define OS_OBJECT_USE_OBJC 0
+#endif
 #endif
 #include <dispatch/dispatch.h>
 
 #include <sys/mman.h>
 #include <uuid/uuid.h>
+#if defined(__APPLE__) || defined(__FreeBSD__)
 #include <bsm/audit.h>
+#else
+typedef unsigned int au_asid_t;
+typedef struct {
+	unsigned int val[8];
+} audit_token_t;
+#endif
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>

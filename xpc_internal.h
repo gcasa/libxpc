@@ -28,10 +28,22 @@
 #ifndef	_LIBXPC_XPC_INTERNAL_H
 #define	_LIBXPC_XPC_INTERNAL_H
 
+#include <sys/cdefs.h>
 #include <sys/queue.h>
 #include <sys/uio.h>
 #include <dispatch/dispatch.h>
 #include "mpack.h"
+
+#ifndef TAILQ_FOREACH_SAFE
+#define TAILQ_FOREACH_SAFE(var, head, field, tvar) \
+	for ((var) = TAILQ_FIRST((head)); \
+	    (var) && (((tvar) = TAILQ_NEXT((var), field)), 1); \
+	    (var) = (tvar))
+#endif
+
+#ifndef __private_extern__
+#define __private_extern__ __attribute__((visibility("hidden"))) extern
+#endif
 
 #ifdef XPC_DEBUG
 #define debugf(...) 				\

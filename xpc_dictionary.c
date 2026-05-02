@@ -33,13 +33,15 @@
 static struct xpc_object *
 mpack2xpc_extension(int8_t type, const char *data)
 {
-
+	(void)type;
+	(void)data;
+	return (NULL);
 }
 
 struct xpc_object *
 mpack2xpc(const mpack_node_t node)
 {
-	xpc_object_t xotmp;
+	xpc_object_t xotmp = NULL;
 	size_t i;
 	xpc_u val;
 
@@ -74,6 +76,8 @@ mpack2xpc(const mpack_node_t node)
 		break;
 
 	case mpack_type_bin:
+		xotmp = xpc_data_create(mpack_node_data(node),
+		    mpack_node_data_len(node));
 		break;
 
 	case mpack_type_array:
@@ -81,7 +85,7 @@ mpack2xpc(const mpack_node_t node)
 		for (i = 0; i < mpack_node_array_length(node); i++) {
 			xpc_object_t item = mpack2xpc(
 			    mpack_node_array_at(node, i));
-			xpc_array_append_value(item, xotmp);
+			xpc_array_append_value(xotmp, item);
 		}
 		break;
 
@@ -127,11 +131,11 @@ xpc2mpack(mpack_writer_t *writer, xpc_object_t obj)
 
 	case _XPC_TYPE_ARRAY:
 		mpack_start_array(writer, xpc_array_get_count(obj));
-		xpc_array_apply(obj, ^(size_t index __unused, xpc_object_t v) {
+		xpc_array_apply(obj, ^(size_t index XPC_UNUSED, xpc_object_t v) {
 		    xpc2mpack(writer, v);
 		    return ((bool)true);
 		});
-		mpack_finish_map(writer);
+		mpack_finish_array(writer);
 		break;
 
 	case _XPC_TYPE_NULL:
@@ -148,6 +152,7 @@ xpc2mpack(mpack_writer_t *writer, xpc_object_t obj)
 
 	case _XPC_TYPE_DOUBLE:
 		mpack_write_double(writer, xpc_double_get_value(obj));
+		break;
 
 	case _XPC_TYPE_UINT64:
 		mpack_write_u64(writer, xpc_uint64_get_value(obj));
@@ -169,6 +174,8 @@ xpc_dictionary_create(const char * const *keys, const xpc_object_t *values,
 	struct xpc_object *xo;
 	size_t i;
 	xpc_u val;
+
+	memset(&val, 0, sizeof(val));
 
 	xo = _xpc_prim_create(_XPC_TYPE_DICTIONARY, val, count);
 	
